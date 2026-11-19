@@ -146,19 +146,26 @@ function parseSaleEmail(subject, body) {
   return { buyer: buyerM[1], items, payout: money(payM[1]) };
 }
 
-// One email line → one item, only when exactly one Depop-listed item fits on title AND price. Emails cut titles short,
-// so a title alone can match a different item that already sold; a price mismatch (an accepted offer) goes to you instead.
+// One email line → one item, only when exactly one Depop-listed item fits. The pool holds only Listed items, so a
+// shortened title can't land on one that already sold. Buyers pay less than the listed price through offers (theirs,
+// auto-sent or auto-accepted), so a lower price still matches when the title fits just one item; a higher price, or a
+// title that fits several items at different prices, goes to you instead.
 function matchLine(line, pool, taken) {
   const t = norm(line.title);
   const open = pool.filter((it) => !taken.has(it.sku));
+  const offer = (it) => it.price != null && line.paid < it.price;
   const byTitle = t.length >= 8 ? open.filter((it) => it.depopTitle && norm(it.depopTitle).startsWith(t)) : [];
   if (byTitle.length) {
     const exact = byTitle.filter((it) => it.price === line.paid);
     if (exact.length === 1) return { it: exact[0] };
-    return { why: exact.length ? `Title and price fit ${exact.length} items` : `Price differs from the listing (offer?)` };
+    if (exact.length) return { why: `Title and price fit ${exact.length} items` };
+    if (byTitle.length === 1 && offer(byTitle[0])) return { it: byTitle[0], offer: true };
+    return { why: byTitle.length > 1 ? `Title fits ${byTitle.length} items, none at this price` : "Paid more than the listed price" };
   }
-  const byName = open.filter((it) => it.name && norm(it.name).length >= 6 && t.includes(norm(it.name)) && it.price === line.paid);
-  if (byName.length === 1) return { it: byName[0] };
+  const byName = open.filter((it) => it.name && norm(it.name).length >= 6 && t.includes(norm(it.name)));
+  const nameExact = byName.filter((it) => it.price === line.paid);
+  if (nameExact.length === 1) return { it: nameExact[0] };
+  if (!nameExact.length && byName.length === 1 && offer(byName[0])) return { it: byName[0], offer: true };
   return { why: byName.length ? `Fits ${byName.length} items` : "No listed Depop item fits the title" };
 }
 
@@ -201,7 +208,7 @@ async function runEmail(dry) {
       const patch = soldPatch(it, { paid: line.paid, payout: shares[i], buyer: sale.buyer, soldAt, depopOrderId: "mail-" + m.id });
       if (!dry) await patchDoc("shop", it.sku, patch);
       matched.push(it.sku);
-      changes.push(`${it.sku}: marked sold for $${line.paid}, payout $${shares[i]} (from email)${patch.delistOn.length ? ", delist on " + patch.delistOn.join(", ") : ""}`);
+      changes.push(`${it.sku}: marked sold for $${line.paid}${r.offer ? ` (offer, listed at $${it.price})` : ""}, payout $${shares[i]} (from email)${patch.delistOn.length ? ", delist on " + patch.delistOn.join(", ") : ""}`);
     }
     if (matched.length > 1 && !dry) for (const sku of matched) await patchDoc("shop", sku, { bundleId: "depop-" + m.id });
     state.seen["mail-" + m.id] = started;
