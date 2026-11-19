@@ -80,7 +80,7 @@ function depopListedAt(a, it, now) {
   const [mo, d, y] = on.split("/").map(Number);
   return Math.min(now, Math.max(dayMs(y, mo, d), it.createdAt || 0));
 }
-const norm = (s) => String(s || "").toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 const soldPatch = (it, extra) => {
   const others = platformsOf(it).filter((p) => p !== "depop");
   return { status: "sold", shippedAt: null, platform: "depop", platforms: ["depop", ...others], delistOn: others, payoutEstimated: false, ...extra };
@@ -89,15 +89,16 @@ const soldPatch = (it, extra) => {
 /* ---------- state + inbox (shopmeta/depop) ---------- */
 async function loadRun() {
   const state = (await getKv("depop_state")) || { seen: {} };
-  const inbox = [...(((await getDoc("shopmeta", "depop")) || {}).inbox || [])], added = [];
-  return { state, inbox, added, inInbox: (id) => inbox.some((e) => e.id === id), toInbox: (e) => { inbox.push(e); added.push(e); } };
+  const inbox = [...(((await getDoc("shopmeta", "depop")) || {}).inbox || [])], added = [], dropped = new Set();
+  return { state, inbox, added, dropped, inInbox: (id) => inbox.some((e) => e.id === id && !dropped.has(id)), toInbox: (e) => { inbox.push(e); added.push(e); }, drop: (id) => dropped.add(id) };
 }
 async function saveRun(run, started, fields) {
   for (const [k, at] of Object.entries(run.state.seen)) if (started - at > SEEN_KEEP_MS) delete run.state.seen[k];
   await putKv("depop_state", run.state);
   // Re-read first: entries you matched or dismissed in the app while this ran stay gone.
   const latest = (await getDoc("shopmeta", "depop")) || {}, now = latest.inbox || [];
-  await putDoc("shopmeta", "depop", { ...latest, inbox: [...now, ...run.added.filter((e) => !now.some((x) => x.id === e.id))], ...fields });
+  const inbox = [...now, ...run.added.filter((e) => !now.some((x) => x.id === e.id))].filter((e) => !run.dropped.has(e.id));
+  await putDoc("shopmeta", "depop", { ...latest, inbox, ...fields });
 }
 
 /* ---------- Google / Gmail (read-only) ---------- */
@@ -160,6 +161,7 @@ function matchLine(line, pool, taken) {
     if (exact.length === 1) return { it: exact[0] };
     if (exact.length) return { why: `Title and price fit ${exact.length} items` };
     if (byTitle.length === 1 && offer(byTitle[0])) return { it: byTitle[0], offer: true };
+    if (byTitle.length > 1 && byTitle.every((it) => it.depopTitle === byTitle[0].depopTitle)) return { why: `Same listing title on ${byTitle.length} items, so the next Selling Hub read picks the SKU` };
     return { why: byTitle.length > 1 ? `Title fits ${byTitle.length} items, none at this price` : "Paid more than the listed price" };
   }
   const byName = open.filter((it) => it.name && norm(it.name).length >= 6 && t.includes(norm(it.name)));
@@ -249,6 +251,10 @@ async function runBrowser(p, dry) {
   const items = {}; for (const it of await getColl("shop")) items[it.sku] = it;
   const save = async (sku, patch) => { items[sku] = { ...items[sku], ...patch }; if (!dry) await patchDoc("shop", sku, patch); };
   const soldSkus = new Set(p.sold.flatMap((r) => r.skus));
+  // Sale emails the email read couldn't place (e.g. identical listings) wait in the inbox; the Sold page names the SKU.
+  const mailFor = (buyer, soldAt) => run.inbox.filter((e) => e.kind === "sale" && String(e.id).startsWith("mail-") && !run.dropped.has(e.id) && e.buyer && e.buyer.toLowerCase() === buyer.toLowerCase() && Math.abs((e.soldAt || 0) - soldAt) < 4 * 86400000);
+  const mailEntryFor = (it, mails) => mails.find((e) => e.title && norm(e.title).length >= 8 && norm(it.depopTitle || "").startsWith(norm(e.title))) || null;
+  let openNoSku = 0;
 
   // Sold rows: Sold by exact SKU, then Shipped / Cancelled from the row's shipping status.
   for (const r of p.sold) {
@@ -264,19 +270,34 @@ async function runBrowser(p, dry) {
       // No SKU on the listing: find it by buyer (from an email or a hand-entered sale).
       rowItems = Object.values(items).filter((it) => it.buyer && it.buyer.toLowerCase() === r.buyer.toLowerCase() && platformsOf(it)[0] === "depop" && SOLD.includes(statusOf(it)) && it.soldAt && Math.abs(it.soldAt - soldAt) < 4 * 86400000);
       if (!rowItems.length) {
-        // Only open orders go to the inbox: old shipped sales without a SKU were logged by hand.
+        // An open order we can't place: its item may have left the Active list, so nothing gets marked ended this read.
+        const open = TO_SHIP_WORDS.test(r.shipping) && !CANCEL_WORDS.test(r.shipping);
+        if (open) openNoSku++;
+        // Only open orders go to the inbox (old shipped sales without a SKU were logged by hand), and not twice when its email is already there.
+        if (open && mailFor(r.buyer, soldAt).length) { changes.push(`@${r.buyer} ${r.soldOn}: no SKU on the listing, its sale email is already in Depop sales to check`); state.seen[rowKey] = started; continue; }
         if (TO_SHIP_WORDS.test(r.shipping) && !state.seen[rowKey] && !run.inInbox(rowKey)) { run.toInbox({ id: rowKey, kind: "sale", title: "", paid: null, payout: r.total, buyer: r.buyer, soldAt, why: "No SKU on the Depop listing", at: started }); changes.push(`@${r.buyer} ${r.soldOn}: no SKU on the listing, sent to Depop sales to check`); }
         state.seen[rowKey] = started;
         continue;
       }
     }
     const newSold = rowItems.filter((it) => !SOLD.includes(statusOf(it)) && !CANCEL_WORDS.test(r.shipping));
+    const mails = mailFor(r.buyer, soldAt);
+    // One item and one waiting email: they're the same sale even if the titles differ.
+    const mailOf = (it) => mailEntryFor(it, mails) || (rowItems.length === 1 && mails.length === 1 ? mails[0] : null);
     if (newSold.length && !state.seen[rowKey + "-sold"]) {
-      const shares = splitPayout(r.total, newSold.map((it) => it.price));
+      const fromMail = newSold.map(mailOf);
+      // The email's per-item payout is exact; otherwise split the order total by listed price.
+      const shares = fromMail.every(Boolean) ? fromMail.map((e) => e.payout) : splitPayout(r.total, newSold.map((it) => it.price));
       for (const [i, it] of newSold.entries()) {
-        await save(it.sku, soldPatch(it, { paid: it.paid != null ? it.paid : null, payout: shares[i], buyer: r.buyer, soldAt, depopOrderId: rowKey, ...(newSold.length > 1 ? { bundleId: "depop-" + rowKey } : {}) }));
-        changes.push(`${it.sku}: marked sold to @${r.buyer}, payout $${shares[i]}${newSold.length > 1 ? " (bundle share)" : ""}`);
+        const e = fromMail[i], paid = e && e.paid != null ? e.paid : it.paid != null ? it.paid : null;
+        await save(it.sku, soldPatch(it, { paid, payout: shares[i], buyer: r.buyer, soldAt, depopOrderId: rowKey, ...(newSold.length > 1 ? { bundleId: "depop-" + rowKey } : {}) }));
+        changes.push(`${it.sku}: marked sold to @${r.buyer}${paid != null ? ` for $${paid}` : ""}, payout $${shares[i]}${newSold.length > 1 && !e ? " (bundle share)" : ""}${e ? " (cleared its sale email from Depop sales to check)" : ""}`);
       }
+    }
+    // Waiting emails for this order are settled once its items are sold to this buyer (by this read or by hand).
+    for (const it of rowItems) {
+      const cur = items[it.sku], e = mailOf(it);
+      if (e && SOLD.includes(statusOf(cur)) && cur.buyer && cur.buyer.toLowerCase() === r.buyer.toLowerCase()) run.drop(e.id);
     }
     state.seen[rowKey + "-sold"] = started;
     for (const it of rowItems) {
@@ -312,7 +333,8 @@ async function runBrowser(p, dry) {
   }
   // Gone from Depop without a sale: only when the whole Active list was read, and only for items this read has seen live before.
   let goneChecked = false;
-  if (p.active.length === p.activeTotal) {
+  if (openNoSku) changes.push(`${openNoSku} open Depop order${openNoSku === 1 ? " has" : "s have"} no SKU, so nothing was marked ended (a sold listing also leaves the Active list)`);
+  else if (p.active.length === p.activeTotal) {
     goneChecked = true;
     for (const it of Object.values(items)) {
       if (statusOf(it) !== "listed" || !onDepop(it) || !it.depopTitle || live.has(it.sku) || soldSkus.has(it.sku)) continue;
@@ -320,7 +342,7 @@ async function runBrowser(p, dry) {
       await save(it.sku, rest.length ? { platforms: rest, platform: rest[0], depopTitle: null } : { status: "ended", endedAt: started, depopTitle: null });
       changes.push(rest.length ? `${it.sku}: off Depop, still listed on ${rest.join(", ")}` : `${it.sku}: Depop listing gone without a sale, marked ended`);
     }
-  } else changes.push(`Read ${p.active.length} of ${p.activeTotal} active listings, so nothing was marked ended`);
+  } else if (p.active.length !== p.activeTotal) changes.push(`Read ${p.active.length} of ${p.activeTotal} active listings, so nothing was marked ended`);
   if (noSku) changes.push(`${noSku} active Depop listing${noSku === 1 ? " has" : "s have"} no SKU, so ${noSku === 1 ? "it" : "they"} can't be matched`);
   if (unknown) changes.push(`${unknown} active Depop listing${unknown === 1 ? " has a SKU" : "s have SKUs"} MackroBytes doesn't have`);
 
