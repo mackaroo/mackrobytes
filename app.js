@@ -26,8 +26,8 @@ const YES_NO = { yes: "Yes", no: "No" };
 const platformsOf = it => it.platforms && it.platforms.length ? it.platforms : it.platform ? [it.platform] : [];
 const platformNames = it => platformsOf(it).map(p => PLATFORMS[p]).filter(Boolean).join(", ");
 // Five statuses, matching what eBay can see. The sync moves items forward only; your edits win.
-const STATUSES = { prep: "Prep", listed: "Listed", sold: "Sold", shipped: "Shipped", ended: "Ended" };
-const SOLD_STATUSES = ["sold", "shipped"], NOT_LISTED = ["prep", "ended"];
+const STATUSES = { prep: "Prep", listed: "Listed", sold: "Sold", shipped: "Shipped", paidout: "Paid out", ended: "Ended" };
+const SOLD_STATUSES = ["sold", "shipped", "paidout"], SHIPPED_STATUSES = ["shipped", "paidout"], NOT_LISTED = ["prep", "ended"];
 // Items saved under the old statuses are shown under the new ones. The saved copy changes on their next status change.
 const OLD_STATUS = { tolist: "prep", unlisted: "prep", photos: "prep", ready: "prep", dropoff: "shipped" };
 function sortOldToList(items) {
@@ -243,7 +243,7 @@ function statusPill(it) {
 }
 function rowSub(it) {
   const parts = [h(boxName(it))];
-  if (isSold(it)) parts.push(it.buyer ? "To " + h(it.buyer) : it.status === "shipped" ? "No buyer" : flag("Needs buyer"));
+  if (isSold(it)) parts.push(it.buyer ? "To " + h(it.buyer) : SHIPPED_STATUSES.includes(it.status) ? "No buyer" : flag("Needs buyer"));
   if (it.status === "prep" && !(it.photos || []).length && !it.driveUrl) parts.push(flag("Needs photos"));
   if (it.status === "ended") parts.push(flag("Ended unsold"));
   if (it.status === "listed") parts.push(it.price == null ? flag("Needs price") : `${money(it.price)} · ${h(platformNames(it) || "No platform")}`);
@@ -560,7 +560,7 @@ const skuMatches = (typed, sku) => {
   const t = String(typed).trim().toUpperCase(), s = String(sku).toUpperCase(), n = s.split("-").pop();
   return t === s || (/^\d+$/.test(t) && /^\d+$/.test(n) && Number(t) === Number(n));
 };
-const packItems = it => [it, ...bundlePartners(it).filter(b => b.status !== "shipped" || b.autoShipped)];
+const packItems = it => [it, ...bundlePartners(it).filter(b => !SHIPPED_STATUSES.includes(b.status) || b.autoShipped)];
 const unchecked = it => packItems(it).filter(b => !b.packCheckedAt);
 const buyerLine = it => `<p class="muted">To <b>${it.buyer ? h(it.buyer) : "no buyer saved"}</b></p>`;
 function bagCheckHtml(it) {
@@ -583,7 +583,7 @@ function checkBags(it) {
 /* Mark shipped */
 function shipView() {
   const it = S.items[panel.id];
-  const also = bundlePartners(it).filter(b => b.status !== "shipped");
+  const also = bundlePartners(it).filter(b => !SHIPPED_STATUSES.includes(b.status));
   return `<h2>Mark shipped</h2><div class="row flat">${thumb(it)}<div class="grow">${titleLine(it)}<div class="sub">${h(boxName(it))}</div></div></div>${buyerLine(it)}${also.length ? `<p class="muted">Also ships ${also.map(b => h(b.sku)).join(", ")}</p>` : ""}<form data-form="ship">
     ${bagCheckHtml(it)}
     <label class="f">Ship date<input id="shipDate" type="datetime-local" value="${timeValue()}"></label>
@@ -596,7 +596,7 @@ async function submitShip() {
   const shippedAt = parseTime($("#shipDate").value);
   if (shippedAt == null) return fieldErr("shipErr", "Pick the ship date first.");
   if (shippedAt > Date.now()) return fieldErr("shipErr", "The ship date can't be in the future.");
-  const id = panel.id, it = S.items[id], back = panel.back, tracking = cleanTracking($("#shipTracking").value) || null, also = bundlePartners(it).filter(b => b.status !== "shipped");
+  const id = panel.id, it = S.items[id], back = panel.back, tracking = cleanTracking($("#shipTracking").value) || null, also = bundlePartners(it).filter(b => !SHIPPED_STATUSES.includes(b.status));
   const bad = checkBags(it);
   if (bad) return fieldErr("shipErr", bad);
   const now = Date.now();
@@ -936,7 +936,7 @@ async function changeStatus(id, to) {
     after();
   }, after);
   const patch = { status: to };
-  if (toSold) patch.shippedAt = null;
+  if (to === "sold") patch.shippedAt = null;
   else if (to === "prep") patch.listedAt = null; // Ended keeps its listed date
   const ok = await patchItem(id, patch);
   if (ok && inDrawer) openItem(id);

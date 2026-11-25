@@ -35,7 +35,7 @@ const OVERLAP_MS = 60 * 60 * 1000;
 const SEEN_KEEP_MS = 120 * 24 * 3600 * 1000;
 const OLD_STATUS = { tolist: "prep", unlisted: "prep", photos: "prep", ready: "prep", dropoff: "shipped" };
 const statusOf = (it) => OLD_STATUS[it.status] || it.status;
-const SOLD = ["sold", "shipped"];
+const SOLD = ["sold", "shipped", "paidout"];
 const platformsOf = (it) => (it.platforms && it.platforms.length ? it.platforms : it.platform ? [it.platform] : []);
 const onDepop = (it) => platformsOf(it).includes("depop");
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info, x-sync-secret, x-cron-token", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
