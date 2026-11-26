@@ -252,9 +252,10 @@ function rowSub(it) {
   return parts.join(" · ");
 }
 function renderSummary() {
-  const sold = Object.values(S.items).filter(isSold);
-  const paid = sold.reduce((a, i) => a + (Number(i.paid) || 0), 0), out = sold.reduce((a, i) => a + (Number(i.payout) || 0), 0);
-  const est = sold.filter(i => i.payoutEstimated).length;
+  // Your payouts counts only money that has landed (Paid out); Sold for still covers every sale.
+  const sold = Object.values(S.items).filter(isSold), landed = sold.filter(i => i.status === "paidout");
+  const paid = sold.reduce((a, i) => a + (Number(i.paid) || 0), 0), out = landed.reduce((a, i) => a + (Number(i.payout) || 0), 0);
+  const est = landed.filter(i => i.payoutEstimated).length;
   $("#payouts").textContent = money(out); $("#paidTotal").textContent = money(paid);
   $("#estNote").textContent = est ? "Includes " + est + " estimated" : "";
 }
@@ -287,7 +288,7 @@ async function syncNow(src) {
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.error || `The ${c.name} sync answered ${r.status}.`);
     const n = re => (body.changes || []).filter(x => re.test(x)).length;
-    const said = [[/marked sold/, "sold"], [/marked shipped/, "shipped"], [/marked listed/, "listed"], [/marked ended/, "ended"]].map(([re, w]) => n(re) ? n(re) + " " + w : "").filter(Boolean);
+    const said = [[/marked sold/, "sold"], [/marked shipped/, "shipped"], [/marked paid out/, "paid out"], [/marked listed/, "listed"], [/marked ended/, "ended"]].map(([re, w]) => n(re) ? n(re) + " " + w : "").filter(Boolean);
     if (body.error) throw new Error(body.error);
     toast(said.length ? c.name + ": " + said.join(", ") : c.name + ": nothing new");
   } catch (e) { console.error(c.name + " sync failed", e); toast(c.name + " sync failed: " + (e.message || e), { err: true }); }

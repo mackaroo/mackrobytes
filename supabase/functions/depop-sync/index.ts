@@ -3,7 +3,8 @@
 // every route below checks its own secret instead). No secrets live in this file: they are function secrets.
 //
 // Depop has no seller API for small shops, so this reads two things you already have, and never writes to Depop:
-//   1. Gmail (read-only): Depop's sale emails (old "…sale confirmation for @buyer." and new "You’ve made a sale on Depop! …for @buyer") → Listed → Sold within ~15 minutes, matched by title + price.
+//   1. Gmail (read-only): Depop's sale emails (old "…sale confirmation for @buyer." and new "You’ve made a sale on Depop! …for @buyer") → Listed → Sold within ~15 minutes, matched by title + price;
+//      and "Your sale to @buyer was delivered" → Paid out (Depop releases the money on delivery), matched by buyer.
 //   2. Selling Hub pages, read by a scheduled Claude task in your own Chrome and posted here as JSON
 //      → Sold / Shipped / Listed / Ended by exact SKU.
 //
@@ -131,10 +132,11 @@ function bodyText(part) {
 // Reads one Depop sale email ("Your USPS shipping label and sale confirmation for @buyer." or, from Nov 2026,
 // "You’ve made a sale on Depop! Here’s your USPS shipping label for @buyer"). Throws if the layout changed,
 // so a Depop redesign shows up as a sync error instead of wrong sales.
+const emailLines = (body) => body.replace(/\(\s*https?:[^)]*\)/g, " ").split(/\r?\n/).map((l) => l.replace(/[͏­​-‍﻿]/g, "").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&amp;/g, "&").replace(/\s+/g, " ").trim()).filter(Boolean);
 function parseSaleEmail(subject, body) {
   const buyerM = subject.match(/for @([A-Za-z0-9._-]*[A-Za-z0-9_-])/); // the subject ends in "."
   if (!buyerM) throw new Error("Depop sale email without a buyer in the subject: " + subject.slice(0, 80));
-  const lines = body.replace(/\(\s*https?:[^)]*\)/g, " ").split(/\r?\n/).map((l) => l.replace(/[͏­​-‍﻿]/g, "").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&amp;/g, "&").replace(/\s+/g, " ").trim()).filter(Boolean);
+  const lines = emailLines(body);
   const start = lines.findIndex((l) => /^(Order|Sale) details$/i.test(l)), end = lines.findIndex((l, i) => i > start && /^Ship to$/i.test(l));
   if (start < 0 || end < 0) throw new Error("Depop changed its sale email (no Order/Sale details / Ship to). Nothing was changed.");
   const items = [];
@@ -215,8 +217,57 @@ async function runEmail(dry) {
     if (matched.length > 1 && !dry) for (const sku of matched) await patchDoc("shop", sku, { bundleId: "depop-" + m.id });
     state.seen["mail-" + m.id] = started;
   }
-  if (!dry) { state.emailCursor = started; await saveRun(run, started, { lastEmailAt: Date.now(), lastEmailError: null }); }
-  return { dry: !!dry, source: "email", emails: fresh.length, changes };
+  const delivered = await runDelivered(token, run, started, dry, changes);
+  if (!dry) { state.emailCursor = started; state.deliveredCursor = started; await saveRun(run, started, { lastEmailAt: Date.now(), lastEmailError: null }); }
+  return { dry: !!dry, source: "email", emails: fresh.length, delivered, changes };
+}
+
+// "Your sale to @buyer was delivered": Depop releases the money on delivery, so the sale becomes Paid out.
+// Returns null when the subject isn't a delivery; the item titles (shortened by Depop) help pick between a repeat buyer's orders.
+function parseDeliveredEmail(subject, body) {
+  const m = subject.match(/sale to @([A-Za-z0-9._-]*[A-Za-z0-9_-]) was delivered/i);
+  if (!m) return null;
+  const lines = emailLines(body), start = lines.findIndex((l) => /^Sale details$/i.test(l)), titles = new Set();
+  if (start >= 0) for (let i = start + 1; i < lines.length && !/^Need help/i.test(lines[i]); i++) {
+    if (!/^\$\s?[\d,]+\.\d{2}$/.test(lines[i])) titles.add(norm(lines[i].replace(/(\.\.\.|…)$/, "")));
+  }
+  return { buyer: m[1], titles: [...titles].filter((t) => t.length >= 8) };
+}
+const DELIVERED_FIRST_RUN_DAYS = 120;
+async function runDelivered(token, run, started, dry, changes) {
+  const { state } = run;
+  const since = state.deliveredCursor ? state.deliveredCursor - OVERLAP_MS : started - DELIVERED_FIRST_RUN_DAYS * 86400000;
+  const q = `from:you@alerts.depop.com subject:delivered after:${Math.floor(since / 1000)}`, ids = [];
+  for (let pageToken = ""; ;) {
+    const page = await gmailGet(GMAIL + "?" + new URLSearchParams({ q, maxResults: "100", ...(pageToken ? { pageToken } : {}) }), token);
+    ids.push(...(page.messages || []).map((m) => m.id));
+    if (!page.nextPageToken) break; pageToken = page.nextPageToken;
+  }
+  const fresh = ids.filter((id) => !state.seen["dlv-" + id]);
+  if (!fresh.length) return 0;
+  const all = await getColl("shop"), done = new Set(), msgs = [];
+  for (const id of fresh) msgs.push(await gmailGet(GMAIL + "/" + id + "?format=full", token));
+  msgs.sort((a, b) => Number(a.internalDate) - Number(b.internalDate));
+  for (const m of msgs) {
+    const subject = ((m.payload.headers || []).find((x) => x.name.toLowerCase() === "subject") || {}).value || "";
+    const d = parseDeliveredEmail(subject, bodyText(m.payload)), at = Number(m.internalDate);
+    state.seen["dlv-" + m.id] = started;
+    if (!d) { changes.push(`Skipped a Depop email that isn't a delivery: "${subject.slice(0, 80)}"`); continue; }
+    const mine = all.filter((it) => onDepop(it) && it.buyer && it.buyer.toLowerCase() === d.buyer.toLowerCase());
+    const open = mine.filter((it) => ["sold", "shipped"].includes(statusOf(it)) && !done.has(it.sku) && (!it.soldAt || it.soldAt <= at + 86400000)).sort((a, b) => (a.soldAt || 0) - (b.soldAt || 0));
+    if (!open.length) { changes.push(`@${d.buyer}: delivered, ${mine.length ? "already paid out" : "but no Depop sale to this buyer"}, left alone`); continue; }
+    // One order (sales within 4 days, like a bundle) gets all of it; a repeat buyer's orders are told apart by title.
+    const byTitle = open.filter((it) => d.titles.some((t) => norm(it.depopTitle || it.name).startsWith(t) || t.startsWith(norm(it.depopTitle || it.name))));
+    const oneOrder = open.every((it) => Math.abs((it.soldAt || 0) - (open[0].soldAt || 0)) < 4 * 86400000);
+    const hit = byTitle.length ? byTitle : oneOrder ? open : [];
+    if (!hit.length) { changes.push(`@${d.buyer}: delivered, but ${open.length} sales to this buyer and the title fits none, so mark it by hand`); continue; }
+    for (const it of hit) {
+      done.add(it.sku);
+      if (!dry) await patchDoc("shop", it.sku, { status: "paidout", paidOutAt: at });
+      changes.push(`${it.sku}: marked paid out, delivered to @${d.buyer}${it.payout != null ? ", payout $" + it.payout : ""}`);
+    }
+  }
+  return fresh.length;
 }
 
 /* ---------- Selling Hub read (from the scheduled Chrome task) ---------- */
