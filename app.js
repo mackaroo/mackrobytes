@@ -736,14 +736,15 @@ function solvePrice(field, v, boosted) {
 const parseNum = v => { const s = String(v).replace(/[$,%\s]/g, ""); return /^(\d+\.?\d*|\.\d+)$/.test(s) ? Number(s) : null; };
 
 /* ---------- left menu ---------- */
-const VIEWS = { inv: "Inventory", table: "Payout Table", calc: "Fee Calculator", sales: "Sales" };
+const VIEWS = { inv: "Inventory", table: "Payout Table", calc: "Fee Calculator", ebay: "eBay Calculator", sales: "Sales" };
 function setView(v) {
   S.view = VIEWS[v] ? v : "inv"; sessionStorage.setItem("mb-view", S.view);
   $("#rail").innerHTML = Object.keys(VIEWS).map(k => `<button class="rail-btn${S.view === k ? " on" : ""}" data-act="view" data-v="${k}"${S.view === k ? ' aria-current="page"' : ""}>${VIEWS[k]}</button>`).join("");
   $("#viewInv").hidden = S.view !== "inv"; $("#viewTool").hidden = S.view === "inv";
   $(".wrap").classList.toggle("wide", S.view === "sales" || S.view === "calc");
-  $("#viewTool").innerHTML = S.view === "table" ? tableViewHtml() : S.view === "calc" ? calcViewHtml() : S.view === "sales" ? salesViewHtml() : "";
+  $("#viewTool").innerHTML = S.view === "table" ? tableViewHtml() : S.view === "calc" ? calcViewHtml() : S.view === "ebay" ? ebayViewHtml() : S.view === "sales" ? salesViewHtml() : "";
   if (S.view === "table" || S.view === "calc") drawFees();
+  if (S.view === "ebay") drawEbay();
   if (S.view === "sales") drawSales();
   scrollTo(0, 0);
 }
@@ -823,6 +824,46 @@ function feeInput(el) {
   if (el.value.trim() === "") return;
   if (v == null || (key !== "ship" && key !== "fixed" && v >= 100)) return el.classList.add("bad");
   F[key] = v; saveFees(); drawFees(el);
+}
+
+/* eBay Calculator: item price + ad rate → payout */
+// eBay takes its fee and the ad fee on the buyer's whole total (item + shipping + tax). Checked against real orders 2026-12-22.
+// The flat fee is $0.40, or $0.30 when that total is $10 or less. The ad fee only applies when an ad made the sale.
+const EBAY_DEFAULTS = { price: 12.99, adPct: 12, ship: 6.5, taxPct: 7, ratePct: 13.6 };
+const EF = (() => {
+  const raw = localStorage.getItem("mb-ebay-fees"); if (!raw) return { ...EBAY_DEFAULTS };
+  try { return { ...EBAY_DEFAULTS, ...JSON.parse(raw) }; }
+  catch (e) { console.error("eBay fee settings unreadable", e); toast("Saved eBay fee settings couldn't be read, so the defaults are showing.", { err: true }); return { ...EBAY_DEFAULTS }; }
+})();
+function ebayBreakdown() {
+  const buyer = cents((EF.price + EF.ship) * (1 + EF.taxPct / 100)), fee = cents(buyer * EF.ratePct / 100 + (buyer > 10 ? .4 : .3)), ad = cents(buyer * EF.adPct / 100);
+  return { buyer, fee, ad, payout: cents(EF.price - fee - ad), noAd: cents(EF.price - fee) };
+}
+function ebayViewHtml() {
+  const input = key => `<input data-ebay="${key}" inputmode="decimal" autocomplete="off">`;
+  const field = (key, label) => `<label class="f">${label}${input(key)}</label>`;
+  const slider = (key, label, min, max) => `<input type="range" data-ebay="${key}" min="${min}" max="${max}" step="1" aria-label="${label}">`;
+  const out = (key, label, cls = "") => `<div class="calc-row${cls}"><span>${label}</span><span class="calc-val" data-ebay-out="${key}"></span></div>`;
+  return `<h2>eBay Calculator</h2><div class="calc-cards"><section class="calc-card ebay-card">
+      <label class="calc-row calc-main"><span>Item price</span><span class="calc-val">$${input("price")}</span></label>${slider("price", "Item price", .99, 49.99)}
+      <div class="calc-row calc-main"><span>Ad rate</span><span class="calc-val" id="ebayAd"></span></div>${slider("adPct", "Ad rate", 0, 30)}
+      <div class="calc-fees">${out("buyer", "Buyer pays")}${out("fee", "eBay fee")}${out("ad", "Ad fee")}</div>
+      ${out("payout", "Payout, sold by ad", " calc-main calc-payout")}${out("noAd", "Payout, no ad", " calc-main calc-payout")}</section></div>
+    <div class="fee-settings">${field("ship", "Shipping buyer pays ($)")}${field("taxPct", "Buyer's sales tax (%)")}${field("ratePct", "eBay fee (%)")}</div>
+    <p class="muted hint">eBay also takes $0.40 per order ($0.30 if the buyer pays $10 or less).</p>`;
+}
+function drawEbay(active) {
+  $$("[data-ebay]").forEach(el => { if (el !== active) el.value = el.dataset.ebay === "price" && el.type !== "range" ? EF.price.toFixed(2) : EF[el.dataset.ebay]; });
+  $("#ebayAd").textContent = EF.adPct + "%";
+  const b = ebayBreakdown();
+  $$("[data-ebay-out]").forEach(el => { const v = b[el.dataset.ebayOut]; el.textContent = signedMoney(v); el.classList.toggle("neg", v < 0); });
+}
+function ebayInput(el) {
+  const key = el.dataset.ebay, v = parseNum(el.value);
+  el.classList.remove("bad");
+  if (el.value.trim() === "") return;
+  if (v == null || (key.endsWith("Pct") && v > 100)) return el.classList.add("bad");
+  EF[key] = key === "price" ? cents(v) : v; localStorage.setItem("mb-ebay-fees", JSON.stringify(EF)); drawEbay(el);
 }
 
 /* Sales sheet: every cell saves to the item, the same as its item page */
@@ -1052,6 +1093,7 @@ document.addEventListener("input", e => {
   const id = e.target.id;
   if (e.target.dataset.calc) calcInput(e.target);
   if (e.target.dataset.fee) feeInput(e.target);
+  if (e.target.dataset.ebay) ebayInput(e.target);
   if (id === "tryPrice") drawTable();
   if (id === "salesQ") { SH.q = e.target.value; drawSales(); }
   if (id === "search") { S.q = e.target.value; renderList(); }
@@ -1078,6 +1120,7 @@ function groupTracking(el) {
 document.addEventListener("focusout", e => { if (e.target.dataset && "money" in e.target.dataset && parseMoney(e.target.value) != null) e.target.value = moneyBox(e.target.value); });
 // Leaving a box tidies what was typed (5 becomes 5.00) and puts back anything unusable.
 document.addEventListener("focusout", e => { if (e.target.dataset && (e.target.dataset.calc || e.target.dataset.fee)) { e.target.classList.remove("bad"); drawFees(); } });
+document.addEventListener("focusout", e => { if (e.target.dataset && e.target.dataset.ebay) { e.target.classList.remove("bad"); drawEbay(); } });
 document.addEventListener("change", e => {
   if (e.target.dataset.sheet) saveSheetCell(e.target);
   if (e.target.dataset.toggle) {

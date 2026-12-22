@@ -159,6 +159,8 @@ input.bad { outline: 2px solid var(--bad); outline-offset: -1px; }
 .calc-payout .calc-val { border-color: var(--good); }
 .calc-buyer { margin-top: auto; padding-top: 8px; font-size: 13px; }
 #calcNote { margin-top: 12px; }
+.ebay-card input[type="range"] { width: 100%; margin: 8px 0 14px; padding: 0; accent-color: var(--accent); }
+.ebay-card .calc-payout { padding: 4px 0; }
 .rates { margin-top: 16px; font-size: 14px; }
 .rates summary { cursor: pointer; color: var(--muted); font-weight: 600; }
 
