@@ -34,7 +34,10 @@ input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .summary .side { color: var(--muted); font-size: 14px; text-align: right; padding-bottom: 6px; }
 
 .tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.tools input { flex: 1 1 200px; width: auto; background: var(--card); }
+.tools input { background: var(--card); }
+.quick { flex: 1 1 200px; }
+.btn.icon { padding: 0 12px; line-height: 0; }
+.btn.icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .btn { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); cursor: pointer; font-weight: 600; font-size: 14px; white-space: nowrap; }
 .btn:hover { border-color: var(--muted); }
 .btn:disabled { opacity: .6; cursor: default; }
@@ -53,6 +56,7 @@ input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 .row { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 10px 6px; border-top: 1px solid var(--line); cursor: pointer; }
 .row:hover { background: var(--card); }
+.row.fresh { background: var(--chip-on); }
 .row.flat { cursor: default; border: 0; padding: 0; grid-template-columns: 56px minmax(0, 1fr); margin-bottom: 4px; }
 .row.flat:hover { background: none; }
 .ph { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; background: var(--line); display: block; }

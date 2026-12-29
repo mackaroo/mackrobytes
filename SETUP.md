@@ -68,7 +68,7 @@ One-time setup (Function URL = `https://vjxoovvddupxzxmxrspl.supabase.co/functio
 6. **Check:** on Home press **Sync Depop**. A dry run (`?dry=1`) lists what would change without saving anything.
 
 ## Getting around
-- **Add item:** drag in photos, enter a name, pick a box, and get the SKU to write on the bag.
+- **Add item:** type a name in the top bar and press Enter. It gets its SKU and goes on the list as Unsorted; add photos and set the box from the item page.
 - **Mark listed:** enter the price and where it's listed.
 - **Record sale:** enter what it sold for, pick the item, and enter your total payout. The app shows which box to pull it from.
 - **Click a status pill** on a row to change its status.

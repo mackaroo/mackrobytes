@@ -43,9 +43,10 @@
     <div class="side"><div>Sold for <span id="paidTotal">$0.00</span></div><div id="estNote"></div></div>
   </section>
   <div class="tools">
-    <input id="search" type="search" placeholder="Search SKU or name" autocomplete="off" aria-label="Search SKU or name">
-    <button class="btn" data-act="add">Add item</button>
+    <form class="quick" data-form="quick"><input id="quickName" placeholder="Add an item, then press Enter" autocomplete="off" enterkeyhint="done" aria-label="Add an item by name"></form>
+    <button class="btn icon" id="searchBtn" data-act="toggleSearch" aria-label="Search" aria-expanded="false" aria-controls="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
     <button class="btn primary" data-act="sale">Record sale</button>
+    <input id="search" type="search" placeholder="Search SKU or name" autocomplete="off" aria-label="Search SKU or name" hidden>
   </div>
   <div class="ebay-bar" id="ebayBar" hidden></div>
   <div class="ebay-bar" id="depopBar" hidden></div>

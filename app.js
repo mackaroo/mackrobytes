@@ -19,7 +19,7 @@ const moneyBox = v => { const n = parseMoney(v); return n == null ? String(v == 
 const cleanTracking = v => String(v == null ? "" : v).replace(/\s+/g, "");
 const showTracking = v => cleanTracking(v).replace(/(.{4})(?=.)/g, "$1 ");
 
-const BOXES = { fragile: "Fragile", hobby: "Hobby & Tech", soft: "Soft & Collectibles" };
+const BOXES = { fragile: "Fragile", hobby: "Hobby & Tech", soft: "Soft & Collectibles", unsorted: "Unsorted" };
 const PLATFORMS = { depop: "Depop", ebay: "eBay", fb: "Facebook" };
 const YES_NO = { yes: "Yes", no: "No" };
 // platform stays as the first one checked, for items saved before platforms existed.
@@ -319,7 +319,7 @@ function renderList() {
   $("#tabs").innerHTML = tabBtn("all", "All", all.length) + Object.keys(STATUSES).map(k => tabBtn(k, STATUSES[k], all.filter(i => i.status === k).length)).join("");
   const needle = S.q.trim().toLowerCase();
   const rows = (needle ? all.filter(i => (i.sku + " " + i.name).toLowerCase().includes(needle)) : all.filter(i => S.tab === "all" || i.status === S.tab)).sort(newestFirst);
-  $("#list").innerHTML = rows.length ? rows.map(it => `<div class="row" data-act="openItem" data-id="${h(it.sku)}">${thumb(it)}<div class="grow">${titleLine(it)}<div class="sub">${rowSub(it)}</div></div><div class="right">${statusPill(it)}</div></div>`).join("") : `<div class="empty">${needle ? "No items match that." : "No items here."}</div>`;
+  $("#list").innerHTML = rows.length ? rows.map(it => `<div class="row${it.sku === freshSku ? " fresh" : ""}" data-act="openItem" data-id="${h(it.sku)}">${thumb(it)}<div class="grow">${titleLine(it)}<div class="sub">${rowSub(it)}</div></div><div class="right">${statusPill(it)}</div></div>`).join("") : `<div class="empty">${needle ? "No items match that." : "No items here."}</div>`;
 }
 
 /* ---------- status menu (the pill on each row) ---------- */
@@ -344,53 +344,37 @@ let panel = null;
 function openPanel(p) { panel = p; drawPanel(); $("#scrim").hidden = false; const f = $("#panel [autofocus]"); if (f) f.focus(); }
 function closePanel() { panel = null; $("#scrim").hidden = true; $("#panel").innerHTML = ""; }
 function drawPanel() {
-  const views = { add: addView, created: createdView, list: listView, salePick: salePickView, salePay: salePayView, saleDone: saleDoneView, ship: shipView, record: recordView, item: itemView, confirm: confirmView, settings: settingsView, ebayInbox: syncInboxView };
+  const views = { list: listView, salePick: salePickView, salePay: salePayView, saleDone: saleDoneView, ship: shipView, record: recordView, item: itemView, confirm: confirmView, settings: settingsView, ebayInbox: syncInboxView };
   $("#panel").classList.toggle("pop", ["list", "salePay", "ship"].includes(panel.view));
   $("#panel").innerHTML = `<button class="x" data-act="close" aria-label="Close">×</button>` + (panel.id && !S.items[panel.id] ? `<p class="err">That item no longer exists.</p>` : views[panel.view]());
 }
 const fieldErr = (id, msg) => { const e = $("#" + id); if (e) { e.textContent = msg || ""; e.hidden = !msg; } };
 const chips = (group, opts, on) => `<div class="chips">${Object.keys(opts).map(k => `<button type="button" class="chip${on === k ? " on" : ""}" data-act="chip" data-group="${group}" data-v="${k}">${h(opts[k])}</button>`).join("")}</div>`;
 
-/* Add item */
-function addView() {
-  return `<h2>Add item</h2><form data-form="add">
-    <button type="button" class="drop" id="drop" data-act="pickFiles">Drag photos here<small>or click to choose</small></button>
-    <div class="thumbs" id="dropPreview">${previewHtml()}</div>
-    <label class="f">Name<input id="addName" autocomplete="off" value="${h(panel.name || "")}" autofocus></label>
-    <div class="f">Box${chips("box", BOXES, panel.box)}</div>
-    <p class="err" id="addErr" hidden></p>
-    <button class="btn primary wide" id="addGo" type="submit">Get SKU</button></form>`;
+/* Quick add: type a name, press Enter. The bar clears right away and keeps focus, so the next name can be typed while this one saves. */
+let freshSku = null, freshTimer; // the row just added, highlighted for a few seconds
+function submitQuick() {
+  const input = $("#quickName"), name = input.value.trim(); if (!name) return;
+  if (!shopReady()) return toast("Your shop hasn't loaded yet. Try again in a moment, or reload.", { err: true });
+  input.value = "";
+  // One at a time, so names typed quickly get their SKUs in order.
+  enqueue("quickAdd", async () => {
+    try {
+      const sku = await addNewItem({ name, box: "unsorted" });
+      S.q = ""; $("#search").value = ""; if (S.tab !== "all") S.tab = "prep";
+      freshSku = sku; clearTimeout(freshTimer); freshTimer = setTimeout(() => { freshSku = null; $$(".row.fresh").forEach(r => r.classList.remove("fresh")); }, 6000);
+      renderList();
+    } catch (e) {
+      console.error("Add failed", name, e);
+      if (!input.value) input.value = name; // puts the name back unless the next one is already being typed
+      toast(`"${name}" wasn't added. ${saveErrMsg(e)}`, { err: true });
+    }
+  });
 }
-const previewHtml = () => (panel.files || []).map((f, i) => `<div class="thumb"><img src="${h(panel.urls[i])}" alt=""><button type="button" class="thumb-x" data-act="dropFile" data-i="${i}" aria-label="Remove photo">×</button></div>`).join("");
-// Catches unreadable photos now, before the item gets its SKU.
-async function addDraftFiles(files) {
-  // Copied now: the file picker's list empties as soon as the picker resets.
-  const list = [...files], good = [], bad = [], draft = panel;
-  for (const f of list) {
-    try { if (!isImage(f)) throw new Error("Not an image"); (await createImageBitmap(f)).close(); good.push(f); }
-    catch (e) { console.error("Photo failed", f.name, e); bad.push(f.name); }
-  }
-  if (bad.length) toast(photoErrMsg(bad), { err: true });
-  if (panel !== draft) return;
-  panel.files = [...(panel.files || []), ...good]; panel.urls = [...(panel.urls || []), ...good.map(f => URL.createObjectURL(f))];
-  $("#dropPreview").innerHTML = previewHtml();
-}
-async function submitAdd() {
-  const name = $("#addName").value.trim();
-  if (!name) return fieldErr("addErr", "Enter a name first.");
-  if (!panel.box) return fieldErr("addErr", "Pick a box first.");
-  const btn = $("#addGo"); btn.disabled = true; const files = panel.files || [];
-  try {
-    const sku = await addNewItem({ name, box: panel.box });
-    S.q = ""; $("#search").value = ""; S.tab = "prep"; renderList();
-    openPanel({ view: "created", id: sku });
-    addPhotos(sku, files);
-  } catch (e) { console.error("Add failed", e); btn.disabled = false; fieldErr("addErr", saveErrMsg(e)); }
-}
-function createdView() {
-  const it = S.items[panel.id];
-  return `<p class="muted">Write this on the bag</p><div class="bigsku">${h(it.sku)}${copyBtn(it.sku)}</div><p class="name">${h(it.name)}</p><p class="muted">Goes in ${h(boxName(it))}</p>
-    <div class="btns"><button class="btn primary" data-act="openList" data-id="${h(it.sku)}" autofocus>Mark listed</button><button class="btn" data-act="close">List it later</button></div>`;
+function toggleSearch() {
+  const box = $("#search"), open = box.hidden;
+  box.hidden = !open; $("#searchBtn").setAttribute("aria-expanded", open);
+  if (open) box.focus(); else { box.value = ""; S.q = ""; renderList(); $("#searchBtn").focus(); }
 }
 
 /* Mark listed */
@@ -991,16 +975,14 @@ const actions = {
   salesCsv: needsShop(salesCsv),
   resetRates: () => { RATE_KEYS.forEach(k => { F[k] = FEE_DEFAULTS[k]; }); saveFees(); drawFees(); },
   tab: t => { S.tab = t.dataset.v; S.q = ""; $("#search").value = ""; renderList(); },
-  add: needsShop(() => openPanel({ view: "add" })),
+  toggleSearch,
   sale: needsShop(() => openPanel({ view: "salePick" })),
   settings: () => openPanel({ view: "settings" }),
   pickFiles: () => $("#fileIn").click(),
   openItem: t => openItem(t.dataset.id),
-  openList: t => openPanel({ view: "list", id: t.dataset.id, platform: (S.items[t.dataset.id] || {}).platform || "depop" }),
-  dropFile: t => { const i = +t.dataset.i; URL.revokeObjectURL(panel.urls[i]); panel.files.splice(i, 1); panel.urls.splice(i, 1); $("#dropPreview").innerHTML = previewHtml(); },
   chip: async t => {
     const g = t.dataset.group, v = t.dataset.v;
-    if (g === "box" || g === "boosted") { panel[g] = v; $$(`[data-group="${g}"]`).forEach(c => c.classList.toggle("on", c === t)); return; }
+    if (g === "boosted") { panel[g] = v; $$(`[data-group="${g}"]`).forEach(c => c.classList.toggle("on", c === t)); return; }
     $$(`[data-group="${g}"]`).forEach(c => c.classList.toggle("on", c === t));
     const id = panel.id, boost = g === "itemBoost", field = boost ? "boosted" : "box";
     if (!await patchItem(id, { [field]: boost ? v === "yes" : v }) && panel && panel.id === id && S.items[id]) { const saved = boost ? (S.items[id].boosted ? "yes" : "no") : S.items[id].box; $$(`[data-group="${g}"]`).forEach(c => c.classList.toggle("on", c.dataset.v === saved)); }
@@ -1076,6 +1058,7 @@ document.addEventListener("keydown", e => {
   // Enter in the bundle search picks the top match instead of submitting the sale.
   if (e.key === "Enter" && e.target.id === "bundleSearch") { e.preventDefault(); const top = $("#bundleMatches [data-act='bundleAdd']"); if (top) top.click(); return; }
   if (e.key !== "Escape") return;
+  if (e.target.id === "search") { e.preventDefault(); return toggleSearch(); }
   if (statusMenuOpen()) { closeStatusMenu(); focusPill($("#statusMenu").dataset.id); }
   else if (panel) {
     // Saves a field mid-edit first. An amount it refuses keeps the panel open so the message can be read.
@@ -1087,7 +1070,7 @@ document.addEventListener("keydown", e => {
 window.addEventListener("resize", closeStatusMenu);
 document.addEventListener("submit", e => {
   e.preventDefault();
-  const fn = { add: submitAdd, list: submitList, sale: submitSale, ship: submitShip }[e.target.dataset.form]; if (fn) fn();
+  const fn = { quick: submitQuick, list: submitList, sale: submitSale, ship: submitShip }[e.target.dataset.form]; if (fn) fn();
 });
 document.addEventListener("input", e => {
   const id = e.target.id;
@@ -1101,7 +1084,6 @@ document.addEventListener("input", e => {
   if (id === "saleTitle") { panel.title = e.target.value; $("#matches").innerHTML = matchesHtml(); }
   if (e.target.dataset.bag != null) { fieldErr("shipErr", ""); fieldErr("packErr", ""); }
   if (id === "listPrice") { fieldErr("listErr", ""); checkDuplicatePrice(); }
-  if (id === "addName") { panel.name = e.target.value; fieldErr("addErr", ""); }
   if (id === "listDate") fieldErr("listErr", "");
   if (id === "shipDate") fieldErr("shipErr", "");
   if (id === "payPaid" || id === "payOut" || id === "payDate") fieldErr("payErr", "");
@@ -1138,8 +1120,7 @@ document.addEventListener("change", e => {
 });
 function handleFiles(files) {
   if (!panel) return;
-  if (panel.view === "add") addDraftFiles(files);
-  else if (panel.view === "item") addPhotos(panel.id, files);
+  if (panel.view === "item") addPhotos(panel.id, files);
   else if (panel.view === "salePay" || panel.view === "ship") toast("Drop it on one of the image boxes.", { err: true });
 }
 // A photo dropped outside the drop area must never navigate the app away.
