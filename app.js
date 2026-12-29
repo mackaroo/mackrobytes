@@ -91,9 +91,10 @@ async function patchItem(id, patch) {
   }
 }
 async function removeItem(id) {
+  const gone = S.items[id];
   try {
     if (DB) await enqueue("shop/" + id, () => STORE.del("shop", id));
-    delete S.items[id]; if (!DB) persistLocal(); renderList(); return true;
+    delete S.items[id]; if (!DB) persistLocal(); renderList(); if (gone) freeSku(gone); return true;
   } catch (e) { console.error("Delete failed", id, e); toast(saveErrMsg(e), { err: true }); return false; }
 }
 async function saveMeta(patch) {
@@ -110,6 +111,17 @@ function nextSkuNumber() {
   const stored = Number(S.meta.skuYear) === yy ? (Number(S.meta.skuNext) || 1) : 1;
   const used = Object.values(S.items).map(i => String(i.sku || "")).filter(s => s.startsWith(head)).map(s => parseInt(s.slice(head.length), 10) || 0);
   return { yy, head, n: Math.max(stored, 1 + Math.max(0, ...used)) };
+}
+// Deleting the newest item gives its number back, so test items and typos leave no gap. Deleted numbers wait in skuFree until
+// everything above them is gone too. An item that was ever listed keeps its number: an old listing or sale could still name it.
+const neverListed = it => it.status === "prep" && !it.listedAt && it.price == null && !platformsOf(it).length && !it.ebayItemId && !it.ebayOrderId && !it.depopOrderId;
+function freeSku(it) {
+  const { yy, head, n } = nextSkuNumber(), skuAt = k => head + String(k).padStart(4, "0");
+  if (!neverListed(it) || !String(it.sku).startsWith(head)) return;
+  const free = new Set([...(S.meta.skuFree || []), it.sku].filter(s => s.startsWith(head)));
+  let next = n;
+  while (next > 1 && free.has(skuAt(next - 1)) && !S.items[skuAt(next - 1)]) free.delete(skuAt(--next));
+  saveMeta({ skuYear: yy, skuNext: next, skuFree: [...free] });
 }
 // If another device just took this SKU, move past it and try the next one.
 async function addNewItem(fields) {
