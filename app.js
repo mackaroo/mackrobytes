@@ -242,7 +242,7 @@ const thumb = (it, cls = "ph") => {
   const p = (it.photos || []).find(hasPhoto);
   return p ? `<img class="${cls}" data-photo="${h(p.id)}" src="${h(photoSrc(p.id))}" alt="">` : `<div class="${cls} none" aria-hidden="true"></div>`;
 };
-const titleLine = it => `<div class="title"><span class="sku">${h(it.sku)}</span><span class="name">${h(it.name)}</span></div>`;
+const titleLine = (it, afterSku = "") => `<div class="title"><span class="sku">${h(it.sku)}</span>${afterSku}<span class="name">${h(it.name)}</span></div>`;
 const boxName = it => BOXES[it.box] || "No box";
 const isSold = it => SOLD_STATUSES.includes(it.status);
 const flag = t => `<span class="flag">${h(t)}</span>`;
@@ -331,7 +331,7 @@ function renderList() {
   $("#tabs").innerHTML = tabBtn("all", "All", all.length) + Object.keys(STATUSES).map(k => tabBtn(k, STATUSES[k], all.filter(i => i.status === k).length)).join("");
   const needle = S.q.trim().toLowerCase();
   const rows = (needle ? all.filter(i => (i.sku + " " + i.name).toLowerCase().includes(needle)) : all.filter(i => S.tab === "all" || i.status === S.tab)).sort(newestFirst);
-  $("#list").innerHTML = rows.length ? rows.map(it => `<div class="row${it.sku === freshSku ? " fresh" : ""}" data-act="openItem" data-id="${h(it.sku)}">${thumb(it)}<div class="grow">${titleLine(it)}<div class="sub">${rowSub(it)}</div></div><div class="right">${statusPill(it)}</div></div>`).join("") : `<div class="empty">${needle ? "No items match that." : "No items here."}</div>`;
+  $("#list").innerHTML = rows.length ? rows.map(it => `<div class="row${it.sku === freshSku ? " fresh" : ""}" data-act="openItem" data-id="${h(it.sku)}">${thumb(it)}<div class="grow">${titleLine(it, copyBtn(it.sku))}<div class="sub">${rowSub(it)}</div></div><div class="right">${statusPill(it)}</div></div>`).join("") : `<div class="empty">${needle ? "No items match that." : "No items here."}</div>`;
 }
 
 /* ---------- status menu (the pill on each row) ---------- */

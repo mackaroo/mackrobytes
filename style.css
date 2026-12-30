@@ -224,4 +224,5 @@ select.cell { min-width: 118px; cursor: pointer; }
 .copy { background: none; border: 0; padding: 4px; margin-left: 6px; color: var(--muted); cursor: pointer; vertical-align: middle; border-radius: 6px; line-height: 0; }
 .copy:hover { color: inherit; background: rgba(127,127,127,.15); }
 .copy svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.title .copy { align-self: center; margin: -4px 0 -4px -6px; }
 .bigsku .copy svg { width: 24px; height: 24px; }
